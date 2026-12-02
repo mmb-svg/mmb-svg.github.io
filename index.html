@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>החיפוש שלי</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+:root{--bg:#f6f8fc;--card:#fff;--line:#dadce0;--txt:#202124;--sub:#5f6368;--acc:#1a73e8;--sel:#e8f0fe}
+@media (prefers-color-scheme:dark){:root{--bg:#1f1f1f;--card:#2b2b2b;--line:#444;--txt:#e8eaed;--sub:#9aa0a6;--acc:#8ab4f8;--sel:#32415c}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:Arial,sans-serif;background:var(--bg);color:var(--txt)}
+body{display:flex;flex-direction:column}
+header{display:flex;gap:10px;padding:8px 12px;align-items:center;background:var(--card);border-bottom:1px solid var(--line)}
+#q{flex:1;padding:10px 16px;font-size:16px;border:1px solid var(--line);border-radius:24px;background:var(--bg);color:var(--txt)}
+button{font-family:inherit;cursor:pointer}
+.go{padding:10px 20px;border:0;border-radius:20px;background:var(--acc);color:#fff;font-size:15px}
+.sm{padding:6px 12px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--txt);font-size:13px}
+nav{display:flex;gap:4px;padding:0 12px;background:var(--card);border-bottom:1px solid var(--line);align-items:center}
+nav .t{padding:10px 18px;border:0;border-bottom:3px solid transparent;background:none;color:var(--sub);font-size:15px}
+nav .t.on{color:var(--acc);border-color:var(--acc)}
+nav .sp{flex:1}
+#accts{display:flex;gap:6px;flex-wrap:wrap}
+.ac{font-size:12px;padding:4px 10px;border-radius:12px;border:1px solid var(--line);color:var(--sub)}
+.ac.ok{color:#188038;border-color:#188038}
+main{flex:1;display:flex;min-height:0}
+#list{width:380px;overflow:auto;border-left:1px solid var(--line);background:var(--card)}
+#view{flex:1;overflow:auto;min-width:0}
+.item{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.item:hover{background:var(--bg)}.item.on{background:var(--sel)}
+.item b{display:block;font-size:14px}
+.s{font-size:12px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font-size:11px;background:var(--sel);color:var(--acc);padding:1px 6px;border-radius:8px;margin-inline-end:6px}
+.msg{background:var(--card);margin:12px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.msg .h{padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;color:var(--sub)}
+.msg h2{margin:0 0 6px;font-size:18px;color:var(--txt)}
+iframe{border:0;width:100%;background:#fff;display:block}
+iframe.full{height:100%}
+.empty{padding:40px;text-align:center;color:var(--sub)}
+@media(max-width:800px){#list{width:42%}}
+</style>
+</head>
+<body>
+<header>
+  <input id="q" placeholder="חיפוש בכל המקורות…" autofocus>
+  <button class="go" id="go">חפש</button>
+</header>
+<nav id="nav"><span class="sp"></span><div id="accts"></div><button class="sm" id="add">+ חשבון</button></nav>
+<main><div id="list"></div><div id="view"><div class="empty">חבר חשבון, הקלד ביטוי ולחץ Enter</div></div></main>
+
+<script>
+/* ===== הגדרות: להדביק כאן את ה-Client ID של Google Cloud ===== */
+var CLIENT_ID = '876598909935-7adddv9ig6356vddenidicimapgbsrta.apps.googleusercontent.com';
+var SCOPES = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly';
+
+var $ = function(id){return document.getElementById(id)};
+var accounts = {};   /* email -> {token, exp} */
+var cache = {}, active = 'gmail';
+var saved = []; try { saved = JSON.parse(localStorage.getItem('accts') || '[]'); } catch(e){}
+saved.forEach(function(e){ accounts[e] = {token:null, exp:0}; });
+
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function fdate(d){return new Date(d).toLocaleDateString('he-IL',{day:'numeric',month:'short',year:'numeric'})}
+function persist(){ try{localStorage.setItem('accts',JSON.stringify(Object.keys(accounts)))}catch(e){} }
+
+/* ===== חשבונות ===== */
+function drawAccts(){
+  $('accts').innerHTML='';
+  Object.keys(accounts).forEach(function(e){
+    var ok = accounts[e].token && accounts[e].exp > Date.now();
+    var b=document.createElement('button');
+    b.className='ac'+(ok?' ok':''); b.textContent=e+(ok?' ✓':' · התחבר');
+    b.onclick=function(){connect(e)};
+    $('accts').appendChild(b);
+  });
+}
+function connect(hint){
+  if(!window.google){alert('Google Identity עדיין נטען, נסה שוב');return}
+  var tc = google.accounts.oauth2.initTokenClient({
+    client_id: CLIENT_ID, scope: SCOPES, login_hint: hint || undefined,
+    callback: function(r){
+      if(r.error){alert('שגיאת התחברות: '+r.error);return}
+      fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+r.access_token}})
+        .then(function(x){return x.json()}).then(function(u){
+          var email = u.email || hint;
+          accounts[email] = {token:r.access_token, exp:Date.now()+(r.expires_in-60)*1000};
+          persist(); drawAccts();
+        });
+    }
+  });
+  tc.requestAccessToken({prompt: hint ? '' : 'select_account'});
+}
+$('add').onclick=function(){connect()};
+function live(){return Object.keys(accounts).filter(function(e){return accounts[e].token && accounts[e].exp>Date.now()})}
+function api(email,url){
+  return fetch(url,{headers:{Authorization:'Bearer '+accounts[email].token}}).then(function(r){
+    if(!r.ok) throw new Error(email+': '+r.status);
+    return r.json();
+  });
+}
+
+/* ===== Gmail ===== */
+function searchGmail(q){
+  return Promise.all(live().map(function(email){
+    return api(email,'https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=20&q='+encodeURIComponent(q))
+    .then(function(r){
+      return Promise.all((r.threads||[]).map(function(t){
+        return api(email,'https://gmail.googleapis.com/gmail/v1/users/me/threads/'+t.id+'?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')
+        .then(function(d){
+          var m=d.messages[0], h={};
+          m.payload.headers.forEach(function(x){h[x.name]=x.value});
+          var last=d.messages[d.messages.length-1];
+          return {email:email,id:t.id,subject:h.Subject||'(ללא נושא)',from:h.From||'',date:+last.internalDate,
+                  count:d.messages.length,unread:(last.labelIds||[]).indexOf('UNREAD')>-1,snippet:t.snippet||''};
+        });
+      }));
+    });
+  })).then(function(a){return [].concat.apply([],a).sort(function(x,y){return y.date-x.date})});
+}
+function gmailItem(m){return '<div class="item"><b>'+(m.unread?'● ':'')+esc(m.subject)+(m.count>1?' ('+m.count+')':'')+'</b><div class="s"><span class="badge">'+esc(m.email.split('@')[0])+'</span>'+esc(m.from)+' · '+fdate(m.date)+'</div><div class="s">'+esc(m.snippet)+'</div></div>'}
+
+function b64(s){
+  s=s.replace(/-/g,'+').replace(/_/g,'/');
+  var bin=atob(s), bytes=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+function walk(p,out){
+  if(p.mimeType==='text/html'&&p.body.data) out.html=b64(p.body.data);
+  else if(p.mimeType==='text/plain'&&p.body.data) out.text=b64(p.body.data);
+  else if(p.filename&&p.body.attachmentId) out.files.push(p);
+  (p.parts||[]).forEach(function(c){walk(c,out)});
+  var cid=(p.headers||[]).filter(function(h){return h.name.toLowerCase()==='content-id'})[0];
+  if(cid&&p.body.attachmentId) out.cids[cid.value.replace(/[<>]/g,'')]=p;
+}
+function openGmail(t){
+  $('view').innerHTML='<div class="empty">טוען…</div>';
+  api(t.email,'https://gmail.googleapis.com/gmail/v1/users/me/threads/'+t.id+'?format=full').then(function(d){
+    $('view').innerHTML='';
+    d.messages.forEach(function(m,i){
+      var h={};m.payload.headers.forEach(function(x){h[x.name]=x.value});
+      var o={html:'',text:'',files:[],cids:{}}; walk(m.payload,o);
+      var body=o.html||('<pre style="white-space:pre-wrap;font-family:inherit">'+esc(o.text)+'</pre>');
+      var box=document.createElement('div');box.className='msg';
+      box.innerHTML='<div class="h">'+(i===0?'<h2>'+esc(h.Subject||'')+'</h2>':'')+'מאת: '+esc(h.From)+'<br>אל: '+esc(h.To||'')+' · '+esc(h.Date||'')+
+        (o.files.length?'<br>קבצים מצורפים: '+esc(o.files.map(function(f){return f.filename}).join(', ')):'')+'</div>';
+      var f=document.createElement('iframe');
+      f.setAttribute('sandbox','allow-popups allow-same-origin');
+      box.appendChild(f);$('view').appendChild(box);
+      /* תמונות מוטמעות (cid) */
+      var ids=Object.keys(o.cids);
+      Promise.all(ids.map(function(c){
+        var p=o.cids[c];
+        return api(t.email,'https://gmail.googleapis.com/gmail/v1/users/me/messages/'+m.id+'/attachments/'+p.body.attachmentId)
+          .then(function(a){body=body.split('cid:'+c).join('data:'+p.mimeType+';base64,'+a.data.replace(/-/g,'+').replace(/_/g,'/'))})
+          .catch(function(){});
+      })).then(function(){
+        f.srcdoc='<base target="_blank"><style>body{font-family:Arial,sans-serif;margin:14px;font-size:14px}</style>'+body;
+        f.onload=function(){try{f.style.height=(f.contentDocument.documentElement.scrollHeight+10)+'px'}catch(e){f.style.height='500px'}};
+      });
+    });
+  }).catch(function(e){$('view').innerHTML='<div class="empty">'+esc(e.message)+'</div>'});
+}
+
+/* ===== Drive ===== */
+function searchDrive(q){
+  var safe=q.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  var qs="fullText contains '"+safe+"' and trashed = false";
+  return Promise.all(live().map(function(email){
+    return api(email,'https://www.googleapis.com/drive/v3/files?pageSize=30&orderBy=modifiedTime desc&fields=files(id,name,mimeType,modifiedTime,webViewLink)&q='+encodeURIComponent(qs))
+      .then(function(r){return (r.files||[]).map(function(f){f.email=email;return f})});
+  })).then(function(a){return [].concat.apply([],a).sort(function(x,y){return x.modifiedTime<y.modifiedTime?1:-1})});
+}
+function driveItem(f){return '<div class="item"><b>'+esc(f.name)+'</b><div class="s"><span class="badge">'+esc(f.email.split('@')[0])+'</span>'+fdate(f.modifiedTime)+'</div></div>'}
+function openDrive(f){
+  var base='https://drive.google.com/file/d/'+f.id+'/preview', t=f.mimeType, g='application/vnd.google-apps.';
+  if(t===g+'document')base='https://docs.google.com/document/d/'+f.id+'/preview';
+  else if(t===g+'spreadsheet')base='https://docs.google.com/spreadsheets/d/'+f.id+'/preview';
+  else if(t===g+'presentation')base='https://docs.google.com/presentation/d/'+f.id+'/preview';
+  else if(t===g+'folder'){$('view').innerHTML='<div class="empty"><a target="_blank" href="'+esc(f.webViewLink)+'">פתח תיקייה ב־Drive</a></div>';return}
+  $('view').innerHTML='<iframe class="full" src="'+base+'?authuser='+encodeURIComponent(f.email)+'"></iframe>';
+}
+
+/* ===== מקורות, לשוניות, חיפוש ===== */
+var SRC={
+  gmail:{label:'Gmail',search:searchGmail,render:gmailItem,open:openGmail},
+  drive:{label:'Drive',search:searchDrive,render:driveItem,open:openDrive}
+};
+function drawTabs(){
+  Array.prototype.slice.call($('nav').querySelectorAll('.t')).forEach(function(n){n.remove()});
+  Object.keys(SRC).reverse().forEach(function(k){
+    var b=document.createElement('button'),c=cache[k];
+    b.className='t'+(k===active?' on':'');
+    b.textContent=SRC[k].label+(c&&c.data?' ('+c.data.length+')':c&&c.loading?' …':'');
+    b.onclick=function(){active=k;drawTabs();drawList()};
+    $('nav').insertBefore(b,$('nav').firstChild);
+  });
+}
+function drawList(){
+  var c=cache[active],L=$('list');
+  if(!c){L.innerHTML='';return}
+  if(c.loading){L.innerHTML='<div class="empty">מחפש…</div>';return}
+  if(c.error){L.innerHTML='<div class="empty">שגיאה: '+esc(c.error)+'<br>ייתכן שצריך להתחבר מחדש.</div>';return}
+  if(!c.data.length){L.innerHTML='<div class="empty">לא נמצאו תוצאות</div>';return}
+  L.innerHTML='';
+  c.data.forEach(function(it){
+    var w=document.createElement('div');w.innerHTML=SRC[active].render(it);var d=w.firstChild;
+    d.onclick=function(){
+      Array.prototype.forEach.call(L.children,function(x){x.classList.remove('on')});
+      d.classList.add('on');SRC[active].open(it);
+    };
+    L.appendChild(d);
+  });
+}
+function run(){
+  var q=$('q').value.trim();if(!q)return;
+  if(!live().length){alert('קודם יש להתחבר לחשבון (לחץ על שם החשבון או על "+ חשבון")');return}
+  cache={};$('view').innerHTML='<div class="empty">בחר פריט מהרשימה</div>';
+  Object.keys(SRC).forEach(function(k){
+    cache[k]={loading:true};
+    SRC[k].search(q).then(function(r){cache[k]={data:r}},function(e){cache[k]={error:e.message}})
+      .then(function(){drawTabs();if(k===active)drawList()});
+  });
+  drawTabs();drawList();
+}
+$('q').addEventListener('keydown',function(e){if(e.key==='Enter')run()});
+$('go').onclick=run;
+drawAccts();drawTabs();
+</script>
+</body>
+</html>

@@ -24,7 +24,7 @@ nav .sp{flex:1}
 .ac{font-size:12px;padding:4px 10px;border-radius:12px;border:1px solid var(--line);color:var(--sub)}
 .ac.ok{color:#188038;border-color:#188038}
 main{flex:1;display:flex;min-height:0}
-#list{width:380px;overflow:auto;border-left:1px solid var(--line);background:var(--card)}
+#list{width:440px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--card)}
 #view{flex:1;overflow:auto;min-width:0}
 .item{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
 .item:hover{background:var(--bg)}.item.on{background:var(--sel)}
@@ -37,7 +37,15 @@ main{flex:1;display:flex;min-height:0}
 iframe{border:0;width:100%;background:#fff;display:block}
 iframe.full{height:100%}
 .empty{padding:40px;text-align:center;color:var(--sub)}
-@media(max-width:800px){#list{width:42%}}
+.row{position:relative;padding:10px 14px;padding-inline-end:84px}
+.who{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mid{flex:1;min-width:0}.subj{font-size:14px}
+.ctx{font-size:13px;color:var(--sub);margin-top:2px;line-height:1.4}
+.note{font-size:12px;color:#b06000;margin-top:2px}
+.dt{position:absolute;top:10px;inset-inline-end:12px;font-size:12px;color:var(--sub)}
+.chip{display:inline-block;margin:6px 0 0 6px;padding:2px 10px;border:1px solid var(--line);border-radius:12px;font-size:12px;background:var(--card);color:var(--txt);cursor:pointer}
+mark{background:#fde293;color:#000;border-radius:2px}
+@media(max-width:800px){#list{width:46%}}
 </style>
 </head>
 <body>
@@ -56,12 +64,11 @@ var SCOPES = 'https://www.googleapis.com/auth/gmail.readonly https://www.googlea
 var $ = function(id){return document.getElementById(id)};
 var accounts = {};   /* email -> {token, exp} */
 var cache = {}, active = 'gmail';
-var saved = []; try { saved = JSON.parse(localStorage.getItem('accts') || '[]'); } catch(e){}
-saved.forEach(function(e){ accounts[e] = {token:null, exp:0}; });
+try { accounts = JSON.parse(localStorage.getItem('accts2') || '{}'); } catch(e){ accounts = {}; }
 
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function fdate(d){return new Date(d).toLocaleDateString('he-IL',{day:'numeric',month:'short',year:'numeric'})}
-function persist(){ try{localStorage.setItem('accts',JSON.stringify(Object.keys(accounts)))}catch(e){} }
+function persist(){ try{localStorage.setItem('accts2',JSON.stringify(accounts))}catch(e){} }
 
 /* ===== חשבונות ===== */
 function drawAccts(){
@@ -74,7 +81,7 @@ function drawAccts(){
     $('accts').appendChild(b);
   });
 }
-function connect(hint){
+function connect(hint,then){
   if(!window.google){alert('Google Identity עדיין נטען, נסה שוב');return}
   var tc = google.accounts.oauth2.initTokenClient({
     client_id: CLIENT_ID, scope: SCOPES, login_hint: hint || undefined,
@@ -84,7 +91,7 @@ function connect(hint){
         .then(function(x){return x.json()}).then(function(u){
           var email = u.email || hint;
           accounts[email] = {token:r.access_token, exp:Date.now()+(r.expires_in-60)*1000};
-          persist(); drawAccts();
+          persist(); drawAccts(); if(then) then();
         });
     }
   });
@@ -100,25 +107,70 @@ function api(email,url){
 }
 
 /* ===== Gmail ===== */
+var T=[];
+function terms(q){return (q.match(/"[^"]+"|\S+/g)||[]).map(function(w){return w.replace(/"/g,'')}).filter(function(w){return w&&!/^(OR|AND)$/i.test(w)&&w.indexOf(':')<0&&w[0]!=='-'})}
+function rx(){return T.length?new RegExp('('+T.map(function(t){return t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}).join('|')+')','gi'):null}
+function test(str){var r=rx();return !!r&&new RegExp(r.source,'i').test(str||'')}
+function hl(str){str=esc(str);var r=rx();return r?str.replace(r,'<mark>$1</mark>'):str}
+function ctx(t){var r=rx();if(!r||!t)return '';var m=new RegExp(r.source,'i').exec(t);if(!m)return '';var a=Math.max(0,m.index-70);return (a?'…':'')+t.slice(a,m.index+m[0].length+120).replace(/\s+/g,' ')+'…'}
+function htmlText(h){return new DOMParser().parseFromString(h||'','text/html').body.textContent}
+function markHtml(html){
+  var r=rx();if(!r)return html;
+  var d=new DOMParser().parseFromString(html,'text/html'),w=d.createTreeWalker(d.body,4),n,L=[];
+  while(n=w.nextNode())L.push(n);
+  L.forEach(function(n){
+    if(!n.parentNode||/^(SCRIPT|STYLE)$/.test(n.parentNode.nodeName))return;
+    if(!test(n.nodeValue))return;
+    var sp=d.createElement('span');
+    sp.innerHTML=esc(n.nodeValue).replace(new RegExp(r.source,'gi'),'<mark>$1</mark>');
+    n.parentNode.replaceChild(sp,n);
+  });
+  return '<!doctype html>'+d.documentElement.outerHTML;
+}
 function searchGmail(q){
+  T=terms(q);
   return Promise.all(live().map(function(email){
-    return api(email,'https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=20&q='+encodeURIComponent(q))
+    return api(email,'https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=25&q='+encodeURIComponent(q))
     .then(function(r){
       return Promise.all((r.threads||[]).map(function(t){
-        return api(email,'https://gmail.googleapis.com/gmail/v1/users/me/threads/'+t.id+'?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')
-        .then(function(d){
-          var m=d.messages[0], h={};
-          m.payload.headers.forEach(function(x){h[x.name]=x.value});
-          var last=d.messages[d.messages.length-1];
+        return api(email,'https://gmail.googleapis.com/gmail/v1/users/me/threads/'+t.id+'?format=full').then(function(d){
+          var h={};d.messages[0].payload.headers.forEach(function(x){h[x.name]=x.value});
+          var last=d.messages[d.messages.length-1],files=[],hit='',body='';
+          d.messages.forEach(function(m){
+            var o={html:'',text:'',files:[],cids:{}};walk(m.payload,o);
+            o.files.forEach(function(f){if(files.indexOf(f.filename)<0)files.push(f.filename)});
+            var tx=o.text||htmlText(o.html);
+            if(!body)body=tx.replace(/\s+/g,' ').slice(0,150);
+            if(!hit)hit=ctx(tx);
+          });
+          var fileHit=files.some(test), meta=test((h.Subject||'')+' '+(h.From||''));
           return {email:email,id:t.id,subject:h.Subject||'(ללא נושא)',from:h.From||'',date:+last.internalDate,
-                  count:d.messages.length,unread:(last.labelIds||[]).indexOf('UNREAD')>-1,snippet:t.snippet||''};
+            count:d.messages.length,unread:(last.labelIds||[]).indexOf('UNREAD')>-1,
+            snippet:hit||body,files:files,
+            attachOnly:!hit&&!fileHit&&!meta&&files.length>0};
         });
       }));
     });
   })).then(function(a){return [].concat.apply([],a).sort(function(x,y){return y.date-x.date})});
 }
-function gmailItem(m){return '<div class="item"><b>'+(m.unread?'● ':'')+esc(m.subject)+(m.count>1?' ('+m.count+')':'')+'</b><div class="s"><span class="badge">'+esc(m.email.split('@')[0])+'</span>'+esc(m.from)+' · '+fdate(m.date)+'</div><div class="s">'+esc(m.snippet)+'</div></div>'}
-
+function gmailItem(m){
+  var who=m.from.replace(/<.*>/,'').replace(/"/g,'').trim()||m.from;
+  return '<div class="item row"><div class="who"><span class="badge">'+esc(m.email.split('@')[0])+'</span>'+(m.unread?'<strong>'+hl(who)+'</strong>':hl(who))+'</div>'+
+   '<div class="mid"><div class="subj">'+(m.unread?'<strong>':'')+hl(m.subject)+(m.unread?'</strong>':'')+(m.count>1?' ('+m.count+')':'')+'</div>'+
+   '<div class="ctx">'+hl(m.snippet)+'</div>'+
+   (m.attachOnly?'<div class="note">ההתאמה כנראה בתוך קובץ מצורף</div>':'')+
+   m.files.map(function(n){return '<span class="chip">📎 '+hl(n)+'</span>'}).join('')+'</div>'+
+   '<div class="dt">'+fdate(m.date)+'</div></div>';
+}
+function openAtt(box,email,mid,p){
+  api(email,'https://gmail.googleapis.com/gmail/v1/users/me/messages/'+mid+'/attachments/'+p.body.attachmentId).then(function(a){
+    var bin=atob(a.data.replace(/-/g,'+').replace(/_/g,'/')),u=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+    var url=URL.createObjectURL(new Blob([u],{type:p.mimeType}));
+    if(/pdf|image|text/.test(p.mimeType)){var fr=document.createElement('iframe');fr.style.height='80vh';fr.src=url;box.appendChild(fr)}
+    else{var l=document.createElement('a');l.href=url;l.download=p.filename;l.click()}
+  }).catch(function(e){alert(e.message)});
+}
 function b64(s){
   s=s.replace(/-/g,'+').replace(/_/g,'/');
   var bin=atob(s), bytes=new Uint8Array(bin.length);
@@ -134,7 +186,7 @@ function walk(p,out){
   if(cid&&p.body.attachmentId) out.cids[cid.value.replace(/[<>]/g,'')]=p;
 }
 function openGmail(t){
-  $('view').innerHTML='<div class="empty">טוען…</div>';
+  $('view').innerHTML='<div class="empty">טוען…</div>';$('view')._done=0;
   api(t.email,'https://gmail.googleapis.com/gmail/v1/users/me/threads/'+t.id+'?format=full').then(function(d){
     $('view').innerHTML='';
     d.messages.forEach(function(m,i){
@@ -143,7 +195,8 @@ function openGmail(t){
       var body=o.html||('<pre style="white-space:pre-wrap;font-family:inherit">'+esc(o.text)+'</pre>');
       var box=document.createElement('div');box.className='msg';
       box.innerHTML='<div class="h">'+(i===0?'<h2>'+esc(h.Subject||'')+'</h2>':'')+'מאת: '+esc(h.From)+'<br>אל: '+esc(h.To||'')+' · '+esc(h.Date||'')+
-        (o.files.length?'<br>קבצים מצורפים: '+esc(o.files.map(function(f){return f.filename}).join(', ')):'')+'</div>';
+        '<br>'+o.files.map(function(f,j){return '<button class="chip" data-j="'+j+'">📎 '+hl(f.filename)+'</button>'}).join('')+'</div>';
+      Array.prototype.forEach.call(box.querySelectorAll('button.chip'),function(b){b.onclick=function(){openAtt(box,t.email,m.id,o.files[+b.dataset.j])}});
       var f=document.createElement('iframe');
       f.setAttribute('sandbox','allow-popups allow-same-origin');
       box.appendChild(f);$('view').appendChild(box);
@@ -155,23 +208,52 @@ function openGmail(t){
           .then(function(a){body=body.split('cid:'+c).join('data:'+p.mimeType+';base64,'+a.data.replace(/-/g,'+').replace(/_/g,'/'))})
           .catch(function(){});
       })).then(function(){
-        f.srcdoc='<base target="_blank"><style>body{font-family:Arial,sans-serif;margin:14px;font-size:14px}</style>'+body;
-        f.onload=function(){try{f.style.height=(f.contentDocument.documentElement.scrollHeight+10)+'px'}catch(e){f.style.height='500px'}};
+        f.srcdoc='<base target="_blank"><style>body{font-family:Arial,sans-serif;margin:14px;font-size:14px}mark{background:#fde293}</style>'+markHtml(body);
+        f.onload=function(){try{f.style.height=(f.contentDocument.documentElement.scrollHeight+10)+'px';
+          var mk=f.contentDocument.querySelector('mark');
+          if(mk&&!$('view')._done){$('view')._done=1;$('view').scrollTop=box.offsetTop+mk.getBoundingClientRect().top-80}}catch(e){f.style.height='500px'}};
       });
     });
   }).catch(function(e){$('view').innerHTML='<div class="empty">'+esc(e.message)+'</div>'});
 }
 
 /* ===== Drive ===== */
+function icon(t){return t.indexOf('folder')>0?'📁':t.indexOf('document')>0||t.indexOf('word')>0?'📝':t.indexOf('spreadsheet')>0||t.indexOf('excel')>0?'📊':t.indexOf('presentation')>0?'📽':t.indexOf('pdf')>0?'📕':t.indexOf('image')===0?'🖼':'📄'}
 function searchDrive(q){
+  T=terms(q);
   var safe=q.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
   var qs="fullText contains '"+safe+"' and trashed = false";
   return Promise.all(live().map(function(email){
-    return api(email,'https://www.googleapis.com/drive/v3/files?pageSize=30&orderBy=modifiedTime desc&fields=files(id,name,mimeType,modifiedTime,webViewLink)&q='+encodeURIComponent(qs))
+    return api(email,'https://www.googleapis.com/drive/v3/files?pageSize=30&orderBy=modifiedTime desc&fields=files(id,name,mimeType,modifiedTime,webViewLink,owners(displayName),parents)&q='+encodeURIComponent(qs))
       .then(function(r){return (r.files||[]).map(function(f){f.email=email;return f})});
-  })).then(function(a){return [].concat.apply([],a).sort(function(x,y){return x.modifiedTime<y.modifiedTime?1:-1})});
+  })).then(function(a){
+    var out=[].concat.apply([],a).sort(function(x,y){return x.modifiedTime<y.modifiedTime?1:-1});
+    enrichDrive(out);return out;
+  });
 }
-function driveItem(f){return '<div class="item"><b>'+esc(f.name)+'</b><div class="s"><span class="badge">'+esc(f.email.split('@')[0])+'</span>'+fdate(f.modifiedTime)+'</div></div>'}
+function redraw(r){if(cache.drive&&cache.drive.data===r&&active==='drive')drawList()}
+function enrichDrive(r){
+  var g='application/vnd.google-apps.',seen={};
+  r.forEach(function(f){
+    if(!f.parents)return;var k=f.email+'|'+f.parents[0];if(seen[k])return;seen[k]=1;
+    api(f.email,'https://www.googleapis.com/drive/v3/files/'+f.parents[0]+'?fields=name').then(function(x){
+      r.forEach(function(y){if(y.email===f.email&&y.parents&&y.parents[0]===f.parents[0])y.loc=x.name});redraw(r);
+    }).catch(function(){});
+  });
+  r.slice(0,20).forEach(function(f){
+    var u=f.mimeType===g+'document'?'/export?mimeType=text/plain':f.mimeType===g+'spreadsheet'?'/export?mimeType=text/csv':f.mimeType.indexOf('text/')===0?'?alt=media':null;
+    if(!u)return;
+    fetch('https://www.googleapis.com/drive/v3/files/'+f.id+u,{headers:{Authorization:'Bearer '+accounts[f.email].token}})
+      .then(function(x){return x.ok?x.text():''}).then(function(t){f.snippet=ctx(t);redraw(r)}).catch(function(){});
+  });
+}
+function driveItem(f){
+  var owner=f.owners&&f.owners[0]?f.owners[0].displayName:'';
+  var body=f.snippet?'<div class="ctx">'+hl(f.snippet)+'</div>':(test(f.name)?'':'<div class="note">ההתאמה בתוכן הקובץ (אי אפשר להציג קטע מקובץ מסוג זה)</div>');
+  return '<div class="item row"><div class="who">'+icon(f.mimeType)+' '+hl(f.name)+'</div>'+
+   '<div class="mid">'+body+'<div class="s"><span class="badge">'+esc(f.email.split('@')[0])+'</span>'+esc(owner)+(f.loc?' · 📁 '+esc(f.loc):'')+'</div></div>'+
+   '<div class="dt">'+fdate(f.modifiedTime)+'</div></div>';
+}
 function openDrive(f){
   var base='https://drive.google.com/file/d/'+f.id+'/preview', t=f.mimeType, g='application/vnd.google-apps.';
   if(t===g+'document')base='https://docs.google.com/document/d/'+f.id+'/preview';
@@ -196,8 +278,9 @@ function drawTabs(){
     $('nav').insertBefore(b,$('nav').firstChild);
   });
 }
+var sel=null;
 function drawList(){
-  var c=cache[active],L=$('list');
+  var c=cache[active],L=$('list'),st=L.scrollTop;
   if(!c){L.innerHTML='';return}
   if(c.loading){L.innerHTML='<div class="empty">מחפש…</div>';return}
   if(c.error){L.innerHTML='<div class="empty">שגיאה: '+esc(c.error)+'<br>ייתכן שצריך להתחבר מחדש.</div>';return}
@@ -207,15 +290,19 @@ function drawList(){
     var w=document.createElement('div');w.innerHTML=SRC[active].render(it);var d=w.firstChild;
     d.onclick=function(){
       Array.prototype.forEach.call(L.children,function(x){x.classList.remove('on')});
-      d.classList.add('on');SRC[active].open(it);
+      d.classList.add('on');sel=it;SRC[active].open(it);
     };
+    if(it===sel)d.classList.add('on');
     L.appendChild(d);
   });
+  L.scrollTop=st;
 }
 function run(){
   var q=$('q').value.trim();if(!q)return;
+  var exp=Object.keys(accounts);
+  if(!live().length && exp.length){connect(exp[0],run);return}
   if(!live().length){alert('קודם יש להתחבר לחשבון (לחץ על שם החשבון או על "+ חשבון")');return}
-  cache={};$('view').innerHTML='<div class="empty">בחר פריט מהרשימה</div>';
+  cache={};sel=null;$('view').innerHTML='<div class="empty">בחר תוצאה מהרשימה</div>';
   Object.keys(SRC).forEach(function(k){
     cache[k]={loading:true};
     SRC[k].search(q).then(function(r){cache[k]={data:r}},function(e){cache[k]={error:e.message}})
